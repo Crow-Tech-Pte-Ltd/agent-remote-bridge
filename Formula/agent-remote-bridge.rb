@@ -2,27 +2,27 @@
 class AgentRemoteBridge < Formula
   desc "Bridge for the AI Agent Remote app: watch and control coding agents from your phone"
   homepage "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge"
-  version "0.1.43"
+  version "0.1.44"
   license "Apache-2.0"
 
   on_macos do
     on_arm do
-      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.43/agent-remote-bridge-0.1.43-macos-arm64.zip"
-      sha256 "c03203d9aabb3a8cd99bdbbdcf21cc063b900c948ef929ad02eac8647e8dae21"
+      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.44/agent-remote-bridge-0.1.44-macos-arm64.zip"
+      sha256 "a22e4d41ab92977a87ee75605a5cb960dcaa8089eff0a044d9abd95bfdec01a4"
     end
     on_intel do
-      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.43/agent-remote-bridge-0.1.43-macos-x64.zip"
-      sha256 "3be0248958bd8d2baa4b959ab9a0aafec45858fdd55914c5c1b0b12024cbbc92"
+      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.44/agent-remote-bridge-0.1.44-macos-x64.zip"
+      sha256 "f1dcc2596f21bd59cf06ad060d92f236c58f85c807bfb70e16b7efed6198c224"
     end
   end
   on_linux do
     on_arm do
-      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.43/agent-remote-bridge-0.1.43-linux-arm64.zip"
-      sha256 "3d2b66360cda52a408bc384f84e47dbf708102761daac8140f5b82b6b83fe0d0"
+      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.44/agent-remote-bridge-0.1.44-linux-arm64.zip"
+      sha256 "efd12410da4697fc0e89968714f044c04ae32eb7cf2f99536e55bacc18f16021"
     end
     on_intel do
-      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.43/agent-remote-bridge-0.1.43-linux-x64.zip"
-      sha256 "9e5f01ff4be436940411f25ef334c8529e400ac63004e17f33e205db8dbbbcbf"
+      url "https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge/releases/download/server-v0.1.44/agent-remote-bridge-0.1.44-linux-x64.zip"
+      sha256 "51f21d0bdc4a869c1352eff5834fa471a303cd771d1b929bed6801495baf984a"
     end
   end
 
