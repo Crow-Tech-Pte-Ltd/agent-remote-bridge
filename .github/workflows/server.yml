@@ -1,13 +1,14 @@
 # Bridge (server/): test every change; on main, publish a GitHub release with standalone
-# kits for macOS and Linux. Version = SERIES.<COUNT_OFFSET + commits touching server/>;
+# kits for macOS and Linux. Version = SERIES.<COUNT_OFFSET + commits touching server/ or .github/bun-version>;
 # the offset continues the numbering of the monorepo this was split from. Bump SERIES by hand.
+# The kits embed the Bun runtime named in .github/bun-version, which bun-runtime.yml keeps current daily.
 name: Bridge release
 on:
   push:
     branches: [main]
     paths: [server/**, protocol/**, .github/**, "!.github/workflows/publish-installer.yml"]
   pull_request:
-    paths: [server/**, .github/workflows/server.yml]
+    paths: [server/**, .github/workflows/server.yml, .github/bun-version]
   workflow_dispatch:
 concurrency:
   group: server-release-${{ github.ref }}
@@ -15,7 +16,6 @@ concurrency:
 permissions: { contents: read }
 env:
   SERIES: "0.1"
-  BUN_VERSION: "1.4.4"
   COUNT_OFFSET: "20"
 jobs:
   test:
@@ -25,12 +25,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - id: bun
+        run: |
+          v=$(cat .github/bun-version)
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::.github/bun-version holds '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
-        with: { bun-version: "${{ env.BUN_VERSION }}" }
+        with: { bun-version: "${{ steps.bun.outputs.version }}" }
       - id: v
-        run: echo "version=$(.github/scripts/component-release.sh version "$SERIES" server)" >> "$GITHUB_OUTPUT"
+        run: echo "version=$(.github/scripts/component-release.sh version "$SERIES" server .github/bun-version)" >> "$GITHUB_OUTPUT"
       - working-directory: server
         run: |
+          [ "$(bun --version)" = "${{ steps.bun.outputs.version }}" ]
           bun install --frozen-lockfile
           bun run typecheck
           bun test
@@ -40,8 +46,13 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - id: bun
+        run: |
+          v=$(cat .github/bun-version)
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::.github/bun-version holds '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
-        with: { bun-version: "${{ env.BUN_VERSION }}" }
+        with: { bun-version: "${{ steps.bun.outputs.version }}" }
       - working-directory: server
         run: |
           bun install --frozen-lockfile
@@ -58,8 +69,13 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+      - id: bun
+        run: |
+          v=$(cat .github/bun-version)
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::.github/bun-version holds '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
       - uses: oven-sh/setup-bun@v2
-        with: { bun-version: "${{ env.BUN_VERSION }}" }
+        with: { bun-version: "${{ steps.bun.outputs.version }}" }
       - working-directory: server
         run: |
           bun install --frozen-lockfile
@@ -98,8 +114,10 @@ jobs:
             echo "| Linux x86-64 | agent-remote-bridge-$VERSION-linux-x64.zip |"
             echo "| Linux ARM64 | agent-remote-bridge-$VERSION-linux-arm64.zip |"
             echo
+            echo "Built with Bun $(cat .github/bun-version)."
+            echo
             echo "## Changes"
-            .github/scripts/component-release.sh notes server-v server
+            .github/scripts/component-release.sh notes server-v server .github/bun-version
           } > notes.md
           gh release create "$tag" dist/*.zip dist/SHA256SUMS --target "$GITHUB_SHA" --title "Bridge $VERSION" --notes-file notes.md
 
@@ -125,6 +143,7 @@ jobs:
           file: .github/container/Dockerfile
           platforms: linux/amd64,linux/arm64
           build-args: VERSION=${{ needs.test.outputs.version }}
+          pull: true
           push: true
           tags: |
             ghcr.io/crow-tech-pte-ltd/agent-remote-bridge:${{ needs.test.outputs.version }}

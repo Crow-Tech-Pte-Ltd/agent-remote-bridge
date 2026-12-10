@@ -14,10 +14,17 @@ case $target in
   *) echo "Unsupported target: $target" >&2; exit 2 ;;
 esac
 runtime=$(bun --version)
-license="licenses/Bun-$runtime.md"
-[[ -f $license ]] || { echo "Add the Bun $runtime runtime licence as $license first" >&2; exit 1; }
 stage=$(mktemp -d)/agent-remote
 mkdir -p "$stage"
+license="licenses/Bun-$runtime.md"
+if [[ ! -f $license ]]; then
+  # The public repository's daily Bun job can move the release runtime before a copy is committed here:
+  # use Bun's own LICENSE.md from that release tag (the committed copies are exactly that file).
+  license="$(dirname "$stage")/Bun-$runtime.md"
+  curl -fsSL --retry 3 --max-time 60 -o "$license" "https://raw.githubusercontent.com/oven-sh/bun/bun-v$runtime/LICENSE.md" &&
+    grep -q 'Bun itself is MIT-licensed' "$license" ||
+    { echo "No licenses/Bun-$runtime.md and Bun's LICENSE.md for bun-v$runtime could not be fetched; add it first" >&2; exit 1; }
+fi
 bun build src/cli.ts --compile --target="$target" --define HERDR_REMOTE_VERSION="\"$version\"" --outfile "$stage/herdr-remote" >/dev/null
 if [[ $os == macos && $(uname) == Darwin ]]; then
   codesign --force --sign - "$stage/herdr-remote"

@@ -1,0 +1,69 @@
+# Keep the bridge's Bun runtime current. Every kit is one compiled binary that embeds Bun (TLS, the HTTP
+# parser, DNS), so a Bun fix only reaches bridges and relays through a new bridge release. Daily:
+#   - when Bun's newest release is a newer version of the same major as .github/bun-version and at least
+#     MIN_AGE_HOURS old, write it there, commit it to main and start "Bridge release", which tests and
+#     publishes the next server-v0.1.N (installed bridges in auto mode update within about six hours);
+#   - run bun audit on the bridge's lockfile and fail on any finding.
+# A failed scheduled run is emailed to the repository owner by GitHub.
+name: Bun runtime
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+concurrency:
+  group: bun-runtime
+  cancel-in-progress: false
+permissions: { contents: read }
+jobs:
+  runtime:
+    runs-on: ubuntu-24.04
+    permissions: { contents: write, actions: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - name: Move to Bun's newest release once it is a day old
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MIN_AGE_HOURS: "24"
+        run: |
+          current=$(cat .github/bun-version)
+          read -r tag published < <(gh api repos/oven-sh/bun/releases/latest --jq '"\(.tag_name) \(.published_at)"')
+          latest=${tag#bun-v}
+          echo "Release runtime Bun $current; newest Bun $latest, published $published"
+          [[ $current =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::.github/bun-version holds '$current'"; exit 1; }
+          [[ $latest =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::unexpected Bun release tag '$tag'"; exit 1; }
+          if [[ $(printf '%s\n%s\n' "$current" "$latest" | sort -V | tail -1) == "$current" ]]; then
+            echo "Bun $current is current"; exit 0
+          fi
+          if [[ ${latest%%.*} != "${current%%.*}" ]]; then
+            echo "::warning::Bun $latest is a new major version; test it and move .github/bun-version by hand"; exit 0
+          fi
+          age=$(( ($(date -u +%s) - $(date -u -d "$published" +%s)) / 3600 ))
+          if (( age < MIN_AGE_HOURS )); then
+            echo "Bun $latest is ${age}h old; it is picked up once it is ${MIN_AGE_HOURS}h old"; exit 0
+          fi
+          echo "$latest" > .github/bun-version
+          git add .github/bun-version
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -qm "Bun runtime $latest (was $current)" -m "https://github.com/oven-sh/bun/releases/tag/$tag"
+          git push -q origin HEAD:main
+          # A push made with GITHUB_TOKEN starts no workflow, so start the release explicitly.
+          gh workflow run server.yml --ref main
+          echo "::notice::Release runtime moved to Bun $latest; Bridge release started"
+
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: main }
+      - id: bun
+        run: |
+          v=$(cat .github/bun-version)
+          [[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::.github/bun-version holds '$v'"; exit 1; }
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - uses: oven-sh/setup-bun@v2
+        with: { bun-version: "${{ steps.bun.outputs.version }}" }
+      - working-directory: server
+        run: |
+          bun install --frozen-lockfile
+          bun audit
