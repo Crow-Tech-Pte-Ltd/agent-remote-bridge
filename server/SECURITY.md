@@ -19,9 +19,13 @@ The bridge runs as your user, and anyone who controls your account controls it, 
 
 ## Updates
 
-Self-updates trust the same things as the install script and Homebrew: GitHub's TLS and the checksums published with each release. Whoever can publish releases on `Crow-Tech-Pte-Ltd/agent-remote-bridge` can ship code to bridges that update automatically. Run `herdr-remote update --mode notify` (or `off`) if you'd rather review releases first.
+Releases are signed offline. CI on GitHub only builds a draft release (kits, `SHA256SUMS` and build provenance); the maintainer checks the draft (its sources match the maintainers' own repository, the release pipeline didn't change unreviewed, the kits were built by this repository's workflow from `main`), signs `SHA256SUMS` with an Ed25519 key that never touches GitHub, uploads `SHA256SUMS.sig` and publishes the release. Published releases are immutable.
 
-The bridge downloads only from GitHub's release hosts and never installs an older version. It replaces itself only with a kit whose checksum matches and whose binary runs and reports the expected version. It never uses administrator rights. Starting an update from a phone needs control access, which already allows running any command as you.
+A bridge updates itself only to a release whose `SHA256SUMS.sig` verifies with one of the public keys in [`release-keys.txt`](release-keys.txt), which are compiled into the binary. It checks the signature before it downloads the kit, then the kit against the signed checksum, then that the new binary reports the expected version. A Homebrew install upgrades only when the tap's formula offers exactly the signed kit's checksum. The install script and the relay updater check the same signature (the relay updater never runs a new binary on the host: it reads the version from the signed file names and checks it again inside a container with no network). So a push to the repository, a compromised workflow or a replaced release asset can't reach bridges that update automatically; that takes the signing key. Run `herdr-remote update --mode notify` (or `off`) if you'd rather review releases first.
+
+`release-keys.txt` may list several keys: a rotation adds the new key in a release signed with the old one, and a signature file may carry one line per key. `AGENT_REMOTE_RELEASE_KEYS` adds keys only for a release server on loopback (tests).
+
+The bridge downloads only from GitHub's release hosts and never installs an older version. It never uses administrator rights. Starting an update from a phone needs control access, which already allows running any command as you. Bridges older than 0.1.45 check only `SHA256SUMS`; they verify signatures from their next update on.
 
 ## Known limits
 

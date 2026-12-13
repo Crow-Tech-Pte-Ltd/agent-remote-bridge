@@ -111,7 +111,7 @@ By default a running bridge also updates itself:
 - It installs a new release in the background.
 - It restarts once no phone has been connected for 2 minutes. With plain terminals it doesn't restart while any are open, because they would close.
 
-Phones with control access see the update and can start it ("Update now"). The local console shows it too. `agent-remote update --mode notify` only tells phones; `--mode off` stops checking. The same setting is `"updates"` in `config.json`. Every kit is checked against the release's `SHA256SUMS`, and the new binary must report the expected version before it replaces anything.
+Phones with control access see the update and can start it ("Update now"). The local console shows it too. `agent-remote update --mode notify` only tells phones; `--mode off` stops checking. The same setting is `"updates"` in `config.json`. Every release must carry `SHA256SUMS.sig`, an Ed25519 signature over its `SHA256SUMS` from a key in `release-keys.txt` (compiled in); the kit is checked against the signed checksum, and the new binary must report the expected version before it replaces anything. See [SECURITY.md](SECURITY.md#updates).
 
 ## Build and verify
 

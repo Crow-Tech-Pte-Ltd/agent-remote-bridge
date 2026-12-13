@@ -2,12 +2,23 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign, type KeyObject } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { State } from "../src/state";
 import { createBridge } from "../src/app";
 import type { HostBackend } from "../src/backend/types";
 import { createUpdater, detectInstall, installRelease, kitPlatform, linkCommands, latestRelease, mode, newer, releasesBase, type BridgeRelease, type Install } from "../src/updates";
+
+import { keyId, parseKeys, releaseKeys, trustedKeys, verifyChecksums } from "../src/release-signature";
+
+/** A test signing key, trusted through AGENT_REMOTE_RELEASE_KEYS (honoured only for loopback release servers). */
+function testKey() {
+  const {publicKey,privateKey}=generateKeyPairSync("ed25519"),spki=publicKey.export({format:"der",type:"spki"}) as Buffer;
+  const id=keyId(spki);return {id,privateKey,line:`ed25519 ${id} ${spki.toString("base64")}`};
+}
+const signing=testKey(),stranger=testKey();
+process.env.AGENT_REMOTE_RELEASE_KEYS=signing.line;
+const signatureLine=(data:string|Buffer,key:{id:string;privateKey:KeyObject}=signing)=>`ed25519 ${key.id} ${sign(null,Buffer.from(data),key.privateKey).toString("base64")}`;
 
 const cleanup:(()=>void)[]=[];
 afterEach(()=>{for(const f of cleanup.splice(0).reverse())f();});
@@ -18,23 +29,26 @@ function fakeBinary(path:string,version:string,help=`Herdr Remote host ${version
   writeFileSync(path,`#!/bin/sh\nif [ "$1" = "--help" ]; then echo "${help}"; exit 0; fi\nexit 3\n`);chmodSync(path,0o755);
 }
 /** A release server shaped like GitHub's: releases/latest redirects to the tag, downloads carry SHA256SUMS. */
-function releaseServer(version:string,options:{wrongSum?:boolean;help?:string;redirectTo?:string}={}) {
+function releaseServer(version:string,options:{wrongSum?:boolean;help?:string;redirectTo?:string;signature?:"none"|"stranger"|"tampered"}={}) {
   const root=directory("agent-remote-kit-"),stage=join(root,"agent-remote");mkdirSync(stage);
   fakeBinary(join(stage,"herdr-remote"),version,options.help);writeFileSync(join(stage,"README.txt"),`kit ${version}\n`);
   const platform=kitPlatform()!,kit=`agent-remote-bridge-${version}-${platform}.zip`;
   const zipped=spawnSync("python3",["-I","-c","import sys,zipfile,os\nz=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)\nfor n in sorted(os.listdir(sys.argv[2])):\n  i=zipfile.ZipInfo('agent-remote/'+n);i.external_attr=(0o755 if n=='herdr-remote' else 0o644)<<16;z.writestr(i,open(os.path.join(sys.argv[2],n),'rb').read())\nz.close()",join(root,kit),stage]);
   expect(zipped.status).toBe(0);
   const bytes=readFileSync(join(root,kit)),sum=createHash("sha256").update(options.wrongSum?Buffer.from("other"):bytes).digest("hex");
+  const sums=`${sum}  ${kit}\n${"0".repeat(64)}  other.zip\n`;
+  const signature=options.signature==="stranger"?signatureLine(sums,stranger):options.signature==="tampered"?signatureLine(sums.replace(sum,"1".repeat(64))):signatureLine(sums);
   const requests:string[]=[];
   const server=Bun.serve({hostname:"127.0.0.1",port:0,fetch(request){
     const path=new URL(request.url).pathname;requests.push(path);
     if(path==="/releases/latest")return new Response(null,{status:302,headers:{Location:`/releases/tag/server-v${version}`}});
-    if(path===`/releases/download/server-v${version}/SHA256SUMS`)return new Response(`${sum}  ${kit}\n${"0".repeat(64)}  other.zip\n`);
+    if(path===`/releases/download/server-v${version}/SHA256SUMS`)return new Response(sums);
+    if(path===`/releases/download/server-v${version}/SHA256SUMS.sig`&&options.signature!=="none")return new Response(`${signature}\n`);
     if(path===`/releases/download/server-v${version}/${kit}`)return options.redirectTo?new Response(null,{status:302,headers:{Location:options.redirectTo}}):new Response(bytes);
     return new Response("missing",{status:404});
   }});
   cleanup.push(()=>server.stop(true));
-  return {base:server.url.origin,requests};
+  return {base:server.url.origin,requests,kit,sum};
 }
 /** A home folder laid out by install.sh, running `version`. */
 function kitHome(version:string,others:string[]=[]) {
@@ -134,20 +148,39 @@ describe("installing a release",()=>{
     const kit=kitHome("0.1.30"),releases=releaseServer("0.1.31",{redirectTo:"https://example.com/kit.zip"});
     await expect(installRelease(detectInstall({stamped:true,container:false,executable:kit.executable,home:kit.home}),"0.1.31",{base:releases.base})).rejects.toThrow("unexpected host");
   });
-  test("Homebrew upgrades only this formula, without autoremove or cleanup, and the new keg is checked",async()=>{
-    const prefix=directory("agent-remote-brew-"),cellar=join(prefix,"Cellar/agent-remote-bridge");
+  test("Homebrew upgrades only this formula, only when it offers the signed kit, without autoremove or cleanup",async()=>{
+    const prefix=directory("agent-remote-brew-"),cellar=join(prefix,"Cellar/agent-remote-bridge"),releases=releaseServer("0.1.31");
     const keg=(v:string)=>{mkdirSync(join(cellar,v,"libexec"),{recursive:true});fakeBinary(join(cellar,v,"libexec/herdr-remote"),v);};
     keg("0.1.30");mkdirSync(join(prefix,"opt"));symlinkSync(join(cellar,"0.1.30"),join(prefix,"opt/agent-remote-bridge"));mkdirSync(join(prefix,"bin"));
-    const log=join(prefix,"brew.log"),brew=(offers:string)=>{writeFileSync(join(prefix,"bin/brew"),`#!/bin/sh
-echo "$* autoremove=$HOMEBREW_NO_AUTOREMOVE cleanup=$HOMEBREW_NO_INSTALL_CLEANUP" >> "${log}"
-${offers?`mkdir -p "${cellar}/${offers}/libexec" && cp "${cellar}/0.1.30/libexec/herdr-remote" "${cellar}/${offers}/libexec/herdr-remote" && sed -i.bak "s/0.1.30/${offers}/" "${cellar}/${offers}/libexec/herdr-remote" && ln -sfn "${cellar}/${offers}" "${prefix}/opt/agent-remote-bridge"`:"true"}
+    const log=join(prefix,"brew.log"),brew=(offers:string,checksum=releases.sum)=>{
+      const info=JSON.stringify({formulae:[{versions:{stable:offers||"0.1.30"},urls:{stable:{url:`https://github.com/x/releases/download/server-v${offers}/${releases.kit}`,checksum}}}]});
+      writeFileSync(join(prefix,"bin/brew"),`#!/bin/sh
+echo "$* autoremove=$HOMEBREW_NO_AUTOREMOVE cleanup=$HOMEBREW_NO_INSTALL_CLEANUP autoupdate=\${HOMEBREW_NO_AUTO_UPDATE:-}" >> "${log}"
+case "$1" in
+  info) echo '${info}' ;;
+  upgrade) ${offers?`mkdir -p "${cellar}/${offers}/libexec" && cp "${cellar}/0.1.30/libexec/herdr-remote" "${cellar}/${offers}/libexec/herdr-remote" && sed -i.bak "s/0.1.30/${offers}/" "${cellar}/${offers}/libexec/herdr-remote" && ln -sfn "${cellar}/${offers}" "${prefix}/opt/agent-remote-bridge"`:"true"} ;;
+esac
 `);chmodSync(join(prefix,"bin/brew"),0o755);};
     brew("");
     const install=detectInstall({stamped:true,container:false,executable:join(cellar,"0.1.30/libexec/herdr-remote")});
-    await expect(installRelease(install,"0.1.31")).rejects.toThrow("Homebrew doesn't offer 0.1.31 yet");
+    await expect(installRelease(install,"0.1.31",{base:releases.base})).rejects.toThrow("Homebrew doesn't offer 0.1.31 yet");
+    // A formula whose checksum isn't the signed release's is never installed.
+    brew("0.1.31","f".repeat(64));
+    await expect(installRelease(install,"0.1.31",{base:releases.base})).rejects.toThrow("doesn't match the signed release");
+    expect(readFileSync(log,"utf8")).not.toContain("upgrade agent-remote-bridge");
     brew("0.1.31");
-    expect(await installRelease(install,"0.1.31")).toBe(join(prefix,"opt/agent-remote-bridge/libexec/herdr-remote"));
-    expect(readFileSync(log,"utf8").trim().split("\n").at(-1)).toBe("upgrade agent-remote-bridge autoremove=1 cleanup=1");
+    expect(await installRelease(install,"0.1.31",{base:releases.base})).toBe(join(prefix,"opt/agent-remote-bridge/libexec/herdr-remote"));
+    expect(readFileSync(log,"utf8").trim().split("\n").at(-1)).toBe("upgrade agent-remote-bridge autoremove=1 cleanup=1 autoupdate=1");
+  });
+  test("a release without a valid signature from a trusted key installs nothing",async()=>{
+    for(const [signature,message] of [["none","has no signature"],["stranger","isn't signed by a trusted key"],["tampered","signature is invalid"]] as const) {
+      const kit=kitHome("0.1.30"),releases=releaseServer("0.1.31",{signature});
+      const install=detectInstall({stamped:true,container:false,executable:kit.executable,home:kit.home});
+      await expect(installRelease(install,"0.1.31",{base:releases.base})).rejects.toThrow(message);
+      expect(readdirSync(kit.root)).toEqual(["0.1.30"]);
+      // The kit itself is never downloaded, let alone run.
+      expect(releases.requests.some(path=>path.endsWith(".zip"))).toBe(false);
+    }
   });
   test("an unzipped kit is replaced in place",async()=>{
     const loose=directory(),releases=releaseServer("0.1.31");
@@ -249,5 +282,24 @@ describe("phone routes",()=>{
     expect((await f.call("/v1/bridge/update-mode",read,"POST",{requestId:randomUUID(),mode:"notify"})).status).toBe(403);
     expect((await f.call("/v1/bridge/update-mode",control,"POST",{requestId:randomUUID(),mode:"notify"})).status).toBe(200);
     expect(f.mode()).toBe("notify");
+  });
+});
+
+describe("release signatures",()=>{
+  test("the bundled keys parse, and test keys count only for a loopback release server",()=>{
+    expect(releaseKeys().length).toBeGreaterThan(0);
+    expect(trustedKeys("https://github.com/Crow-Tech-Pte-Ltd/agent-remote-bridge",signing.line).map(k=>k.id)).toEqual(releaseKeys().map(k=>k.id));
+    expect(trustedKeys("https://127.0.0.1:9",signing.line).map(k=>k.id)).not.toContain(signing.id);
+    expect(trustedKeys("http://127.0.0.1:9",signing.line).map(k=>k.id)).toContain(signing.id);
+  });
+  test("a key line must match its ID",()=>{
+    expect(()=>parseKeys(signing.line.replace(signing.id,stranger.id))).toThrow("doesn't match");
+    expect(()=>parseKeys("rsa x y")).toThrow();
+  });
+  test("any trusted key's line verifies, so releases can be signed by old and new keys during a rotation",()=>{
+    const data="abc  kit.zip\n",keys=parseKeys(signing.line);
+    expect(verifyChecksums(Buffer.from(data),`${signatureLine(data,stranger)}\n${signatureLine(data)}\n`,keys)).toBe(signing.id);
+    expect(()=>verifyChecksums(Buffer.from(data+"x"),signatureLine(data),keys)).toThrow("invalid");
+    expect(()=>verifyChecksums(Buffer.from(data),signatureLine(data),[])).toThrow("no release keys");
   });
 });
