@@ -1,9 +1,10 @@
 # Keep the bridge's Bun runtime current. Every kit is one compiled binary that embeds Bun (TLS, the HTTP
 # parser, DNS), so a Bun fix only reaches bridges and relays through a new bridge release. Daily:
 #   - when Bun's newest release is a newer version of the same major as .github/bun-version and at least
-#     MIN_AGE_HOURS old, open a pull request that writes it there (main only changes through pull requests).
-#     The maintainer's release job merges it after checking that it changes nothing else; "Bridge release" then
-#     builds the next server-v0.1.N as a draft, which is installable once the maintainer signs and publishes it;
+#     MIN_AGE_HOURS old, push a branch bun-runtime/<version> that writes it there (main only changes through pull
+#     requests, and this organisation doesn't let Actions open them). The maintainer's release job opens and
+#     merges the pull request after checking that the branch changes nothing else; "Bridge release" then builds
+#     the next server-v0.1.N as a draft, which is installable once the maintainer signs and publishes it;
 #   - run bun audit on the bridge's lockfile and fail on any finding.
 # A failed scheduled run is emailed to the repository owner by GitHub.
 name: Bun runtime
@@ -18,7 +19,7 @@ permissions: { contents: read }
 jobs:
   runtime:
     runs-on: ubuntu-24.04
-    permissions: { contents: write, pull-requests: write }
+    permissions: { contents: write }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { ref: main }
@@ -44,18 +45,13 @@ jobs:
             echo "Bun $latest is ${age}h old; it is picked up once it is ${MIN_AGE_HOURS}h old"; exit 0
           fi
           branch="bun-runtime/$latest"
-          if gh pr list --head "$branch" --state open --json number --jq '.[0].number' | grep -q .; then
-            echo "A pull request for Bun $latest is already open"; exit 0
-          fi
           echo "$latest" > .github/bun-version
           git switch -q -c "$branch"
           git add .github/bun-version
           git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -qm "Bun runtime $latest (was $current)" -m "https://github.com/oven-sh/bun/releases/tag/$tag"
           git push -q --force origin "HEAD:refs/heads/$branch"
-          gh pr create --base main --head "$branch" --title "Bun runtime $latest (was $current)" \
-            --body "Moves the bridge's release runtime to [Bun $latest](https://github.com/oven-sh/bun/releases/tag/$tag). Opened by the daily Bun runtime job; the maintainer's release job merges it after checking that it only changes .github/bun-version."
-          echo "::notice::Opened a pull request moving the release runtime to Bun $latest"
+          echo "::notice::Pushed $branch moving the release runtime to Bun $latest; the maintainer's release job lands and signs it"
 
   audit:
     runs-on: ubuntu-24.04

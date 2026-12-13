@@ -6,7 +6,8 @@ maintainers, and the bridge, `install.sh` and the relay updater install nothing 
 ## How a release is made
 
 1. A change reaches `main` through a pull request (main accepts nothing else: no direct pushes, no force
-   pushes, no deletion). The daily *Bun runtime* job also opens a pull request when Bun has a new release.
+   pushes, no deletion). The daily *Bun runtime* job pushes a `bun-runtime/<version>` branch when Bun has a
+   new release; the maintainers check that it changes only `.github/bun-version` and land it as a pull request.
 2. *Bridge release* (`.github/workflows/server.yml`) tests it, builds the four kits and creates a **draft**
    release `server-vX.Y.Z` with the kits, `SHA256SUMS` and GitHub build provenance for each kit. A draft is
    not visible as the latest release, so nothing installs it.
