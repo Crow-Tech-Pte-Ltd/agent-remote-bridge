@@ -24,7 +24,7 @@ jobs:
   check:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - run: sh -n install.sh && shellcheck -S warning -s sh install.sh
       - name: Install the latest release with the script
         run: |
@@ -39,9 +39,9 @@ jobs:
     runs-on: ubuntu-24.04
     environment: crow-sg
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with: { path: bridge }
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: ${{ env.SITE_REPO }}
           ssh-key: ${{ secrets.CROW_SG_DEPLOY_KEY }}

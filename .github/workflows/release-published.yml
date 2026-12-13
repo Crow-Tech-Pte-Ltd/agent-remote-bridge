@@ -1,0 +1,59 @@
+# After the maintainer signs and publishes a bridge release (see RELEASING.md): check its signature against
+# server/release-keys.txt, then build the container image from its Linux kits:
+#   ghcr.io/crow-tech-pte-ltd/agent-remote-bridge:VERSION and :latest
+# The Homebrew formula is updated by the maintainer's signing script in a pull request.
+name: Bridge release published
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag: { description: "Published release tag (server-vX.Y.Z)", required: true }
+concurrency:
+  group: release-published
+  cancel-in-progress: false
+permissions: { contents: read }
+jobs:
+  container:
+    runs-on: ubuntu-24.04
+    permissions: { contents: read, packages: write }
+    env:
+      TAG: ${{ github.event.release.tag_name || inputs.tag }}
+    steps:
+      - id: v
+        run: |
+          [[ $TAG =~ ^server-v([0-9]+\.[0-9]+\.[0-9]+)$ ]] || { echo "::notice::$TAG is not a bridge release"; echo "version=" >> "$GITHUB_OUTPUT"; exit 0; }
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+      - if: steps.v.outputs.version != ''
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with: { ref: "${{ env.TAG }}" }
+      - if: steps.v.outputs.version != ''
+        name: Download the Linux kits and check the release signature
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$TAG" -p '*-linux-*.zip' -p SHA256SUMS -p SHA256SUMS.sig -D dist
+          .github/scripts/verify-release.sh server/release-keys.txt dist/SHA256SUMS dist/SHA256SUMS.sig
+          (cd dist && sha256sum --check --ignore-missing --strict SHA256SUMS)
+          rm dist/SHA256SUMS.sig
+      - if: steps.v.outputs.version != ''
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3.7.0
+      - if: steps.v.outputs.version != ''
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+      - if: steps.v.outputs.version != ''
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with: { registry: ghcr.io, username: "${{ github.actor }}", password: "${{ github.token }}" }
+      - if: steps.v.outputs.version != ''
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: .github/container/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          build-args: VERSION=${{ steps.v.outputs.version }}
+          pull: true
+          push: true
+          tags: |
+            ghcr.io/crow-tech-pte-ltd/agent-remote-bridge:${{ steps.v.outputs.version }}
+            ghcr.io/crow-tech-pte-ltd/agent-remote-bridge:latest
+      - if: steps.v.outputs.version != ''
+        run: docker run --rm "ghcr.io/crow-tech-pte-ltd/agent-remote-bridge:${{ steps.v.outputs.version }}" --help | grep -F "host ${{ steps.v.outputs.version }}"

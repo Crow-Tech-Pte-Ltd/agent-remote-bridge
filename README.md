@@ -49,6 +49,7 @@ pair phones and manage the relay (`--no-console` turns it off).
 From 0.1.30 the bridge keeps itself up to date:
 - It checks this repository's releases a few minutes after starting, then about every 6 hours.
 - It installs a new release the way it was installed (install script, Homebrew or an unzipped kit in a folder you can write; never with sudo).
+- It installs only releases signed by the maintainers (`SHA256SUMS.sig`, checked against the keys in [`server/release-keys.txt`](server/release-keys.txt) compiled into the bridge, from 0.1.45; see [RELEASING.md](RELEASING.md)).
 - It restarts into it once no phone has been connected for 2 minutes. The process stays the same, so launchd, systemd or your terminal carry on, and phones reconnect by themselves.
 
 To control it:
@@ -130,6 +131,8 @@ distributed separately.
 
 ## Releases
 
-Every push to `main` that changes the bridge runs the tests and publishes a release with
+Every push to `main` that changes the bridge runs the tests and builds a draft release with
 ready-to-run kits for macOS (Apple silicon and Intel) and Linux (x86-64 and ARM64):
-`.github/workflows/server.yml`, packaging in `server/scripts/package-release.sh`.
+`.github/workflows/server.yml`, packaging in `server/scripts/package-release.sh`. The maintainers
+check, sign and publish it offline; nothing installs an unsigned release. [RELEASING.md](RELEASING.md)
+describes the process and how to verify a download yourself.
