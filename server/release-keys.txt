@@ -1,0 +1,6 @@
+# Public keys that sign bridge releases (SHA256SUMS.sig). One per line: ed25519 KEY_ID SPKI_DER_BASE64
+# KEY_ID is the first 16 hex digits of SHA-256 over the raw 32-byte public key. Bridges, install.sh and
+# the relay updater install a release only when one of these keys signed its SHA256SUMS. To rotate, add the
+# new key here, release (signed with the old key), then sign with the new key and remove the old one.
+# See SECURITY.md ("Updates").
+ed25519 8bb4a963eafb7812 MCowBQYDK2VwAyEAcqwz/1X8ay6ZKVDLFgcYa9ROCqMjEqoYEmi9KlIX1rs=

@@ -5,9 +5,10 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, generateKeyPairSync, randomUUID, sign } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { kitPlatform } from "../src/updates";
+import { keyId } from "../src/release-signature";
 
 const enabled=process.env.AGENT_REMOTE_UPDATE_E2E==="1";
 const work=mkdtempSync(join(tmpdir(),"agent-remote-update-e2e-")),server=resolve(import.meta.dir,"..");
@@ -35,18 +36,22 @@ test.skipIf(!enabled)("a compiled bridge updates itself from a phone and from th
   const home=join(work,"home"),root=join(home,".local/share/agent-remote-bridge"),state=join(work,"state"),link=join(home,".local/bin/herdr-remote");
   compile("0.1.30",join(root,"0.1.30/herdr-remote"));mkdirSync(join(home,".local/bin"),{recursive:true});symlinkSync(join(root,"0.1.30/herdr-remote"),link);
   const kits={"0.1.31":kit("0.1.31",work),"0.1.32":kit("0.1.32",work)};
+  // Releases are signed with a test key, trusted through AGENT_REMOTE_RELEASE_KEYS (honoured only for loopback servers).
+  const {publicKey,privateKey}=generateKeyPairSync("ed25519"),spki=publicKey.export({format:"der",type:"spki"}) as Buffer,id=keyId(spki);
+  const sums=(k:{sum:string;name:string})=>`${k.sum}  ${k.name}\n`,signature=(text:string)=>`ed25519 ${id} ${sign(null,Buffer.from(text),privateKey).toString("base64")}\n`;
   let latest:keyof typeof kits="0.1.31";
   const releases=Bun.serve({hostname:"127.0.0.1",port:0,fetch(request){
     const path=new URL(request.url).pathname;
     if(path==="/releases/latest")return new Response(null,{status:302,headers:{Location:`/releases/tag/server-v${latest}`}});
     for(const [version,k] of Object.entries(kits)) {
-      if(path===`/releases/download/server-v${version}/SHA256SUMS`)return new Response(`${k.sum}  ${k.name}\n`);
+      if(path===`/releases/download/server-v${version}/SHA256SUMS`)return new Response(sums(k));
+      if(path===`/releases/download/server-v${version}/SHA256SUMS.sig`)return new Response(signature(sums(k)));
       if(path===`/releases/download/server-v${version}/${k.name}`)return new Response(k.bytes);
     }
     return new Response("missing",{status:404});
   }});
   const probe=Bun.serve({hostname:"127.0.0.1",port:0,fetch:()=>new Response("")}),port=probe.port;probe.stop(true);
-  const env={...process.env,HOME:home,AGENT_REMOTE_RELEASES:releases.url.origin,HERDR_REMOTE_DESKTOP_NOTIFY:"0"};
+  const env={...process.env,HOME:home,AGENT_REMOTE_RELEASES:releases.url.origin,AGENT_REMOTE_RELEASE_KEYS:`ed25519 ${id} ${spki.toString("base64")}`,HERDR_REMOTE_DESKTOP_NOTIFY:"0"};
   const cli=(...args:string[])=>spawnSync(link,[...args,"--state",state],{env,encoding:"utf8",timeout:120_000});
   // The release server lives in this process, so a CLI that downloads from it must not block the event loop.
   const cliAsync=(...args:string[])=>new Promise<{status:number|null;stdout:string;stderr:string}>(done=>{

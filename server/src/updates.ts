@@ -6,6 +6,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { BridgeError } from "./errors";
+import { trustedKeys, verifyChecksums, type ReleaseKey } from "./release-signature";
 
 export type InstallMethod="source"|"container"|"homebrew"|"kit"|"standalone";
 export type UpdateMode="auto"|"notify"|"off";
@@ -133,12 +134,26 @@ async function unzip(file:string,destination:string) {
 const random=()=>randomBytes(6).toString("hex");
 function removeQuietly(path:string){try{rmSync(path,{recursive:true,force:true});}catch{}}
 
-/** Download, verify and unpack a release kit into `parent/.agent-remote-update-*`; returns the unpacked folder. */
-async function fetchKit(version:string,parent:string,base:string,fetcher:typeof fetch,platform=kitPlatform()) {
+/** The release's SHA256SUMS, after checking SHA256SUMS.sig against the trusted release keys. Nothing unsigned is used. */
+async function signedChecksums(version:string,base:string,fetcher:typeof fetch,keys:ReleaseKey[]):Promise<string> {
+  const url=`${base}/releases/download/server-v${version}`;
+  const sums=await download(`${url}/SHA256SUMS`,base,1024*1024,fetcher);
+  let signature:Uint8Array;
+  try{signature=await download(`${url}/SHA256SUMS.sig`,base,64*1024,fetcher);}
+  catch{throw new Error(`Release ${version} has no signature (SHA256SUMS.sig); nothing was installed`);}
+  verifyChecksums(sums,new TextDecoder().decode(signature),keys);
+  return new TextDecoder().decode(sums);
+}
+function checksumOf(sums:string,file:string) {
+  return sums.split("\n").map(line=>/^([0-9a-f]{64})\s+\*?(\S+)\s*$/.exec(line.trim())).find(match=>match?.[2]===file)?.[1];
+}
+const kitName=(version:string,platform:string)=>`agent-remote-bridge-${version}-${platform}.zip`;
+
+/** Download, verify (signature, then checksum) and unpack a release kit into `parent/.agent-remote-update-*`; returns the unpacked folder. */
+async function fetchKit(version:string,parent:string,base:string,fetcher:typeof fetch,keys:ReleaseKey[],platform=kitPlatform()) {
   if(!platform)throw new Error("No release is published for this computer");
-  const kit=`agent-remote-bridge-${version}-${platform}.zip`,url=`${base}/releases/download/server-v${version}`;
-  const sums=new TextDecoder().decode(await download(`${url}/SHA256SUMS`,base,1024*1024,fetcher));
-  const expected=sums.split("\n").map(line=>/^([0-9a-f]{64})\s+\*?(\S+)\s*$/.exec(line.trim())).find(match=>match?.[2]===kit)?.[1];
+  const kit=kitName(version,platform),url=`${base}/releases/download/server-v${version}`;
+  const expected=checksumOf(await signedChecksums(version,base,fetcher,keys),kit);
   if(!expected)throw new Error(`${kit} is not listed in the release checksums`);
   const bytes=await download(`${url}/${kit}`,base,MAX_KIT,fetcher);
   if(createHash("sha256").update(bytes).digest("hex")!==expected)throw new Error("The download doesn't match the release checksum; nothing was installed");
@@ -158,12 +173,31 @@ async function fetchKit(version:string,parent:string,base:string,fetcher:typeof 
 }
 
 /** Install `version` the way this copy was installed. Returns the binary to restart into. */
-export async function installRelease(install:Install,version:string,options:{base?:string;fetcher?:typeof fetch;log?:(message:string)=>void;platform?:string}={}):Promise<string> {
-  const base=options.base??releasesBase(),fetcher=options.fetcher??fetch,log=options.log??(()=>{});
+export async function installRelease(install:Install,version:string,options:{base?:string;fetcher?:typeof fetch;log?:(message:string)=>void;platform?:string;keys?:ReleaseKey[]}={}):Promise<string> {
+  const base=options.base??releasesBase(),fetcher=options.fetcher??fetch,log=options.log??(()=>{}),keys=options.keys??trustedKeys(base);
   if(!install.canInstall)throw new Error(install.manual??"This bridge can't update itself");
   if(install.method==="homebrew") {
+    // brew checks downloads only against the formula's sha256, and the formula comes from the tap's git repository.
+    // So: refresh the tap, check that the formula offers exactly the signed release's kit, then upgrade without
+    // letting brew refresh the tap again in between.
+    const env={...process.env,HOMEBREW_NO_AUTOREMOVE:"1",HOMEBREW_NO_INSTALL_CLEANUP:"1",HOMEBREW_NO_ENV_HINTS:"1"};
+    log("Running brew update");
+    await run(install.brew!,["update","--quiet"],{timeout:10*60_000,env});
+    const pinned={...env,HOMEBREW_NO_AUTO_UPDATE:"1"};
+    const info=await run(install.brew!,["info","--json=v2",FORMULA],{timeout:120_000,env:pinned});
+    let offered:string|undefined,url:string|undefined,checksum:string|undefined;
+    try {
+      const formula=(JSON.parse(info.stdout) as {formulae?:{versions?:{stable?:string};urls?:{stable?:{url?:string;checksum?:string}}}[]}).formulae?.[0];
+      offered=formula?.versions?.stable;url=formula?.urls?.stable?.url;checksum=formula?.urls?.stable?.checksum;
+    }catch{}
+    if(offered!==version)throw new Error(`Homebrew doesn't offer ${version} yet. Try again in a few minutes.`);
+    const platform=options.platform??kitPlatform();
+    if(!platform)throw new Error("No release is published for this computer");
+    const kit=kitName(version,platform),expected=checksumOf(await signedChecksums(version,base,fetcher,keys),kit);
+    if(!expected||checksum!==expected||!url?.endsWith(`/server-v${version}/${kit}`))
+      throw new Error("Homebrew's formula doesn't match the signed release; nothing was installed");
     log(`Running brew upgrade ${FORMULA}`);
-    const result=await run(install.brew!,["upgrade",FORMULA],{timeout:15*60_000,env:{...process.env,HOMEBREW_NO_AUTOREMOVE:"1",HOMEBREW_NO_INSTALL_CLEANUP:"1",HOMEBREW_NO_ENV_HINTS:"1"}});
+    const result=await run(install.brew!,["upgrade",FORMULA],{timeout:15*60_000,env:pinned});
     const target=join(install.prefix!,"opt",FORMULA,"libexec/herdr-remote"),found=await binaryVersion(target);
     if(!found||newer(version,found))throw new Error(result.code===0?`Homebrew doesn't offer ${version} yet. Try again in a few minutes.`:"brew upgrade failed");
     return target;
@@ -172,7 +206,7 @@ export async function installRelease(install:Install,version:string,options:{bas
     const root=install.root!,target=join(root,version),binary=join(target,"herdr-remote");
     if(!(existsSync(binary)&&await binaryVersion(binary)===version)) {
       log(`Downloading ${version}`);
-      const kit=await fetchKit(version,root,base,fetcher,options.platform);
+      const kit=await fetchKit(version,root,base,fetcher,keys,options.platform);
       try{removeQuietly(target);renameSync(kit.folder,target);}finally{removeQuietly(kit.staging);}
     }
     // Both names point at the new version; one that belongs to another program is left alone.
@@ -183,7 +217,7 @@ export async function installRelease(install:Install,version:string,options:{bas
   if(install.method==="standalone") {
     const folder=dirname(install.executable);
     log(`Downloading ${version}`);
-    const kit=await fetchKit(version,folder,base,fetcher,options.platform);
+    const kit=await fetchKit(version,folder,base,fetcher,keys,options.platform);
     try {
       // Documents first, the binary last: an interrupted update leaves the old bridge runnable.
       for(const name of readdirSync(kit.folder)) {
@@ -239,7 +273,7 @@ export interface UpdaterOptions {
   version:string;install:Install;mode():UpdateMode;setMode(mode:UpdateMode):void;activity():Activity;
   /** Stop the bridge and become `target`; throws (after starting the bridge again) when that isn't possible. */
   restart(target:string):Promise<void>;
-  log?(message:string):void;base?:string;fetcher?:typeof fetch;platform?:string;
+  log?(message:string):void;base?:string;fetcher?:typeof fetch;platform?:string;keys?:ReleaseKey[];
   now?():number;firstCheck?:number;interval?:number;idleFor?:number;idlePoll?:number;
 }
 export type Updater=ReturnType<typeof createUpdater>;
@@ -267,7 +301,7 @@ export function createUpdater(o:UpdaterOptions) {
     const version=latest!;
     state="downloading";error=null;
     try {
-      const target=await installRelease(o.install,version,{base:o.base,fetcher:o.fetcher,log,platform:o.platform});
+      const target=await installRelease(o.install,version,{base:o.base,fetcher:o.fetcher,log,platform:o.platform,keys:o.keys});
       installed=target;state="installed";log(`Installed bridge ${version}`);
       // Someone asked for it (or asked while an automatic install was running): restart now; otherwise wait until idle.
       if(reason==="request"||restartRequested)await restartNow(target);else{restartWhenIdle=true;idleSince=undefined;}
